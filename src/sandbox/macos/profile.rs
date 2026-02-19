@@ -10,9 +10,9 @@ use crate::utils::{normalize_path_for_sandbox, contains_glob_chars};
 
 /// Session suffix for log tagging (generated once per session).
 static SESSION_SUFFIX: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|| {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
-    format!("{:08x}", rng.gen::<u32>())
+    use rand::RngExt;
+    let mut rng = rand::rng();
+    format!("{:08x}", rng.random::<u32>())
 });
 
 /// Generate a unique log tag for a command.
