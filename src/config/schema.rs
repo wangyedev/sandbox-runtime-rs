@@ -18,6 +18,10 @@ pub struct MitmProxyConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkConfig {
+    /// Proxy execution mode. "external" means commands use an already-running pod-level proxy.
+    #[serde(default)]
+    pub proxy_mode: Option<String>,
+
     /// Domains allowed for network access (e.g., "github.com", "*.npmjs.org").
     #[serde(default)]
     pub allowed_domains: Vec<String>,
@@ -54,6 +58,28 @@ pub struct NetworkConfig {
     pub mitm_proxy: Option<MitmProxyConfig>,
 }
 
+impl NetworkConfig {
+    /// Whether sandboxed commands should use an externally managed pod-level proxy.
+    pub fn is_external_proxy_mode(&self) -> bool {
+        matches!(self.proxy_mode.as_deref(), Some("external"))
+    }
+
+    /// Return the configured proxy ports, failing fast if external mode is incomplete.
+    pub fn required_proxy_ports(&self) -> Result<(u16, u16), SandboxError> {
+        let http = self.http_proxy_port.ok_or_else(|| {
+            ConfigError::ValidationError(
+                "network.httpProxyPort is required when network.proxyMode is external".to_string(),
+            )
+        })?;
+        let socks = self.socks_proxy_port.ok_or_else(|| {
+            ConfigError::ValidationError(
+                "network.socksProxyPort is required when network.proxyMode is external".to_string(),
+            )
+        })?;
+        Ok((http, socks))
+    }
+}
+
 /// Filesystem restriction configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +87,18 @@ pub struct FilesystemConfig {
     /// Paths/patterns denied for reading.
     #[serde(default)]
     pub deny_read: Vec<String>,
+
+    /// Glob patterns denied for reading.
+    #[serde(default)]
+    pub deny_read_globs: Vec<String>,
+
+    /// Manifest file containing concrete read-deny entries.
+    #[serde(default)]
+    pub deny_read_manifest: Option<String>,
+
+    /// Glob patterns hidden or denied from directory listing.
+    #[serde(default)]
+    pub deny_list_globs: Vec<String>,
 
     /// Paths allowed for writing.
     #[serde(default)]
@@ -70,9 +108,28 @@ pub struct FilesystemConfig {
     #[serde(default)]
     pub deny_write: Vec<String>,
 
+    /// Read-only directory aliases. Each bind exposes source at target and hides source.
+    #[serde(default)]
+    pub binds: Vec<FilesystemBindConfig>,
+
     /// Allow writes to .git/config.
     #[serde(default)]
     pub allow_git_config: Option<bool>,
+}
+
+/// Read-only filesystem bind alias.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesystemBindConfig {
+    /// Existing source directory outside the logical sandbox path.
+    pub source: String,
+
+    /// Logical target directory exposed inside the sandbox.
+    pub target: String,
+
+    /// Whether the alias is writable. Defaults to false.
+    #[serde(default)]
+    pub writable: Option<bool>,
 }
 
 /// Ripgrep configuration for dangerous file discovery on Linux.
@@ -161,13 +218,8 @@ pub const DANGEROUS_FILES: &[&str] = &[
 ];
 
 /// Dangerous directories that should never be writable.
-pub const DANGEROUS_DIRECTORIES: &[&str] = &[
-    ".git/hooks",
-    ".git",
-    ".vscode",
-    ".idea",
-    ".claude/commands",
-];
+pub const DANGEROUS_DIRECTORIES: &[&str] =
+    &[".git/hooks", ".git", ".vscode", ".idea", ".claude/commands"];
 
 impl SandboxRuntimeConfig {
     /// Validate the configuration.
@@ -180,6 +232,16 @@ impl SandboxRuntimeConfig {
         // Validate denied domains
         for domain in &self.network.denied_domains {
             validate_domain_pattern(domain)?;
+        }
+
+        if let Some(mode) = self.network.proxy_mode.as_deref() {
+            if mode != "external" {
+                return Err(ConfigError::ValidationError(format!(
+                    "network.proxyMode must be external when set, got {mode}"
+                ))
+                .into());
+            }
+            self.network.required_proxy_ports()?;
         }
 
         // Validate MITM proxy domains
@@ -214,8 +276,7 @@ fn validate_domain_pattern(pattern: &str) -> Result<(), SandboxError> {
     }
 
     // Check for too broad patterns like *.com
-    if pattern.starts_with("*.") {
-        let suffix = &pattern[2..];
+    if let Some(suffix) = pattern.strip_prefix("*.") {
         // Check if suffix is a TLD or too short
         if !suffix.contains('.') && suffix.len() <= 4 {
             return Err(ConfigError::InvalidDomainPattern {
@@ -236,8 +297,8 @@ fn validate_domain_pattern(pattern: &str) -> Result<(), SandboxError> {
     }
 
     // Check for invalid characters
-    let check_part = if pattern.starts_with("*.") {
-        &pattern[2..]
+    let check_part = if let Some(stripped) = pattern.strip_prefix("*.") {
+        stripped
     } else {
         pattern
     };
@@ -260,9 +321,8 @@ pub fn matches_domain_pattern(hostname: &str, pattern: &str) -> bool {
     let hostname_lower = hostname.to_lowercase();
     let pattern_lower = pattern.to_lowercase();
 
-    if pattern_lower.starts_with("*.") {
+    if let Some(base_domain) = pattern_lower.strip_prefix("*.") {
         // Wildcard pattern: *.example.com matches api.example.com but NOT example.com
-        let base_domain = &pattern_lower[2..];
         hostname_lower.ends_with(&format!(".{}", base_domain))
     } else {
         // Exact match
@@ -283,7 +343,10 @@ mod tests {
 
         // Wildcard match
         assert!(matches_domain_pattern("api.example.com", "*.example.com"));
-        assert!(matches_domain_pattern("deep.api.example.com", "*.example.com"));
+        assert!(matches_domain_pattern(
+            "deep.api.example.com",
+            "*.example.com"
+        ));
         assert!(!matches_domain_pattern("example.com", "*.example.com"));
 
         // Case insensitivity

@@ -6,7 +6,7 @@ use crate::config::{
     FilesystemConfig, NetworkConfig, SandboxRuntimeConfig, DANGEROUS_DIRECTORIES, DANGEROUS_FILES,
 };
 use crate::sandbox::macos::glob::glob_to_seatbelt_regex;
-use crate::utils::{normalize_path_for_sandbox, contains_glob_chars};
+use crate::utils::{contains_glob_chars, normalize_path_for_sandbox};
 
 /// Session suffix for log tagging (generated once per session).
 static SESSION_SUFFIX: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|| {
@@ -75,7 +75,12 @@ pub fn generate_profile(
 
     // Network rules
     profile.push_str("; Network\n");
-    generate_network_rules(&mut profile, &config.network, http_proxy_port, socks_proxy_port);
+    generate_network_rules(
+        &mut profile,
+        &config.network,
+        http_proxy_port,
+        socks_proxy_port,
+    );
     profile.push('\n');
 
     // Filesystem rules
@@ -140,7 +145,7 @@ fn generate_filesystem_rules(profile: &mut String, config: &FilesystemConfig) {
     profile.push_str("(allow file-read*)\n");
 
     // Deny read for specific paths
-    for path in &config.deny_read {
+    for path in config.deny_read.iter().chain(config.deny_read_globs.iter()) {
         let normalized = normalize_path_for_sandbox(path);
         if contains_glob_chars(&normalized) {
             let regex = glob_to_seatbelt_regex(&normalized);

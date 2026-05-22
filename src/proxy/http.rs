@@ -31,8 +31,24 @@ impl HttpProxy {
         filter: DomainFilter,
         mitm_socket_path: Option<String>,
     ) -> Result<Self, SandboxError> {
-        // Bind to localhost on any available port
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        Self::bind(filter, mitm_socket_path, "127.0.0.1:0").await
+    }
+
+    /// Create a new HTTP proxy server on a fixed localhost port.
+    pub async fn new_on_port(
+        filter: DomainFilter,
+        mitm_socket_path: Option<String>,
+        port: u16,
+    ) -> Result<Self, SandboxError> {
+        Self::bind(filter, mitm_socket_path, &format!("127.0.0.1:{port}")).await
+    }
+
+    async fn bind(
+        filter: DomainFilter,
+        mitm_socket_path: Option<String>,
+        address: &str,
+    ) -> Result<Self, SandboxError> {
+        let listener = TcpListener::bind(address).await?;
         let port = listener.local_addr()?.port();
 
         tracing::debug!("HTTP proxy listening on port {}", port);
@@ -247,7 +263,10 @@ async fn tunnel_via_mitm(
     let mut mitm_stream = UnixStream::connect(socket_path).await?;
 
     // Send CONNECT request to MITM proxy
-    let connect_req = format!("CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n", host, port, host, port);
+    let connect_req = format!(
+        "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+        host, port, host, port
+    );
     mitm_stream.write_all(connect_req.as_bytes()).await?;
 
     // Read response (should be 200 Connection Established)
@@ -320,11 +339,7 @@ async fn handle_http(
 async fn forward_http(
     req: Request<hyper::body::Incoming>,
 ) -> Result<Response<BoxBody<Bytes, hyper::Error>>, hyper::Error> {
-    let host = req
-        .uri()
-        .host()
-        .unwrap_or_default()
-        .to_string();
+    let host = req.uri().host().unwrap_or_default().to_string();
     let port = req.uri().port_u16().unwrap_or(80);
 
     // Connect to target

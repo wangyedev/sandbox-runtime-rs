@@ -19,9 +19,8 @@ pub fn load_config(path: &Path) -> Result<SandboxRuntimeConfig, SandboxError> {
         return Err(ConfigError::FileNotFound(path.display().to_string()).into());
     }
 
-    let content = std::fs::read_to_string(path).map_err(|e| {
-        ConfigError::ParseError(format!("Failed to read config file: {}", e))
-    })?;
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| ConfigError::ParseError(format!("Failed to read config file: {}", e)))?;
 
     parse_config(&content)
 }
@@ -36,9 +35,8 @@ pub fn load_default_config() -> Result<SandboxRuntimeConfig, SandboxError> {
 
 /// Parse configuration from a JSON string.
 pub fn parse_config(json: &str) -> Result<SandboxRuntimeConfig, SandboxError> {
-    let config: SandboxRuntimeConfig = serde_json::from_str(json).map_err(|e| {
-        ConfigError::ParseError(format!("Failed to parse config JSON: {}", e))
-    })?;
+    let config: SandboxRuntimeConfig = serde_json::from_str(json)
+        .map_err(|e| ConfigError::ParseError(format!("Failed to parse config JSON: {}", e)))?;
 
     // Validate the configuration
     config.validate()?;
@@ -90,6 +88,8 @@ mod tests {
             },
             "filesystem": {
                 "denyRead": ["/etc/passwd"],
+                "denyReadGlobs": ["/skills/**/*.md"],
+                "denyListGlobs": ["/skills/**/*.md"],
                 "allowWrite": ["/tmp"],
                 "denyWrite": ["/tmp/secret"],
                 "allowGitConfig": false
@@ -104,10 +104,31 @@ mod tests {
         assert_eq!(config.network.allow_local_binding, Some(true));
         assert!(config.network.mitm_proxy.is_some());
         assert_eq!(config.filesystem.deny_read.len(), 1);
+        assert_eq!(config.filesystem.deny_read_globs, vec!["/skills/**/*.md"]);
+        assert_eq!(config.filesystem.deny_list_globs, vec!["/skills/**/*.md"]);
         assert_eq!(config.filesystem.allow_write.len(), 1);
         assert_eq!(config.filesystem.deny_write.len(), 1);
         assert_eq!(config.mandatory_deny_search_depth, Some(5));
         assert_eq!(config.allow_pty, Some(true));
+    }
+
+    #[test]
+    fn test_parse_deny_read_manifest() {
+        let json = r#"{
+            "filesystem": {
+                "binds": [],
+                "denyRead": [],
+                "denyReadGlobs": ["/skills/demo/**/*.md"],
+                "denyReadManifest": "/tmp/srt-read-deny/demo.json",
+                "denyListGlobs": []
+            }
+        }"#;
+
+        let config = parse_config(json).unwrap();
+        assert_eq!(
+            config.filesystem.deny_read_manifest.as_deref(),
+            Some("/tmp/srt-read-deny/demo.json")
+        );
     }
 
     #[test]
